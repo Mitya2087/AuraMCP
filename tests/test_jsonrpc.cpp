@@ -45,3 +45,45 @@ TEST(ParserTest, ParseInvalid) {
   std::string raw = R"({"jsonrpc": "2.0"})";
   EXPECT_THROW(JsonRpcParser::parse(raw), std::invalid_argument);
 }
+
+TEST(JsonRpcTest, ParseRequestWithStringId) {
+    std::string raw_json = R"({
+        "jsonrpc": "2.0",
+        "id": "uuid-1234-5678",
+        "method": "tools/call",
+        "params": {}
+    })";
+
+    json j = json::parse(raw_json);
+    JsonRequest req = j.get<JsonRequest>();
+
+    // Проверяем, что std::variant правильно понял, что внутри лежит строка
+    ASSERT_TRUE(std::holds_alternative<std::string>(req.id));
+    EXPECT_EQ(std::get<std::string>(req.id), "uuid-1234-5678");
+}
+
+TEST(JsonRpcTest, ParseRequestWithDeeplyNestedParams) {
+    // Эмуляция сложного аргумента от LLM
+    std::string raw_json = R"({
+        "jsonrpc": "2.0",
+        "id": 42,
+        "method": "configure",
+        "params": {
+            "settings": {
+                "features": ["auto-save", "dark-mode"],
+                "threshold": 0.95
+            }
+        }
+    })";
+
+    json j = json::parse(raw_json);
+    JsonRequest req = j.get<JsonRequest>();
+
+    ASSERT_TRUE(req.params.has_value());
+    
+    // Проверяем, что nlohmann::json внутри нашей структуры корректно держит вложенность
+    auto params_obj = req.params.value();
+    ASSERT_TRUE(params_obj.contains("settings"));
+    EXPECT_EQ(params_obj["settings"]["threshold"].get<double>(), 0.95);
+    EXPECT_EQ(params_obj["settings"]["features"][1].get<std::string>(), "dark-mode");
+}

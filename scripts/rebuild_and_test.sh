@@ -13,11 +13,7 @@ cd "$BUILD_DIR"
 cmake ..
 cmake --build .
 
-if [[ -f "mcp_tests" ]]; then
-    echo ">> Running tests..."
-    ./mcp_tests
-else
-    echo ">> Warning: mcp_tests not found"
-fi
+echo ">> Running tests via CTest..."
+ctest --output-on-failure
 
 echo ">> Done."
