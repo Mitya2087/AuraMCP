@@ -70,6 +70,7 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         PRIVATE 
         mcp_server      # Тестируем нашу либу
         GTest::gtest_main # Подтягивает GTest и дефолтную функцию main() для тестов
+        nlohmann_json::nlohmann_json # Подтягивает заголовки json для тестов
     )
 
     # Регистрируем тесты в CTest, чтобы можно было запускать их командой ctest
