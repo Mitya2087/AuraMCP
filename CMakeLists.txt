@@ -26,14 +26,19 @@ FetchContent_MakeAvailable(json)
 # Указываем исходники нашей библиотеки
 add_library(mcp_server
     src/parser.cpp
+    src/jsonrpc/jsonRequest.h
+    src/jsonrpc/jsonResponse.h
+    src/jsonrpc/jsonNotification.h
+    src/jsonrpc/jsonError.h
     # сюда потом добавите src/router.cpp, src/stdio_transport.cpp и т.д.
 )
 
-# Указываем, где лежат публичные заголовочные файлы.
-# PUBLIC означает, что когда Qt-проект подключит mcp_server, он автоматически 
-# "увидит" папку include и сможет делать #include <mcp/server.hpp>
-target_include_directories(mcp_server PUBLIC 
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+# Указываем папки с заголовочными файлами
+target_include_directories(mcp_server 
+    PUBLIC 
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
 # Линкуем JSON к нашей библиотеке.
