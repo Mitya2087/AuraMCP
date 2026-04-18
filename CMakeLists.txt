@@ -78,6 +78,8 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         nlohmann_json::nlohmann_json # Подтягивает заголовки json для тестов
     )
 
+    target_include_directories(mcp_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+
     # Регистрируем тесты в CTest, чтобы можно было запускать их командой ctest
     include(GoogleTest)
     gtest_discover_tests(mcp_tests)

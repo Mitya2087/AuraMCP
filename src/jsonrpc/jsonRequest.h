@@ -13,4 +13,31 @@ struct JsonRequest {
   std::optional<nlohmann::json> params;
 };
 
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(JsonRequest, jsonrpc, method, params, id)
+inline void to_json(nlohmann::json& json, const JsonRequest& obj) {
+  json = {{"jsonrpc", obj.jsonrpc}, {"method", obj.method}};
+  if (std::holds_alternative<int64_t>(obj.id)) {
+    json["id"] = std::get<int64_t>(obj.id);
+  } else if (std::holds_alternative<std::string>(obj.id)) {
+    json["id"] = std::get<std::string>(obj.id);
+  } else {
+    json["id"] = nullptr;
+  }
+  if (obj.params) {
+    json["params"] = *obj.params;
+  }
+}
+
+inline void from_json(const nlohmann::json& json, JsonRequest& obj) {
+  obj.jsonrpc = json.value("jsonrpc", "2.0");
+  if (json["id"].is_string()) {
+    obj.id = json["id"].get<std::string>();
+  } else if (json["id"].is_number_integer()) {
+    obj.id = json["id"].get<int64_t>();
+  } else {
+    obj.id = std::monostate{};
+  }
+  obj.method = json.value("method", "");
+  if (json.contains("params") && !json["params"].is_null()) {
+    obj.params = json["params"];
+  }
+}
