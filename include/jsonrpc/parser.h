@@ -2,6 +2,7 @@
 
 #include <string>
 #include <variant>
+#include <vector>
 
 #include <jsonrpc/jsonNotification.h>
 #include <jsonrpc/jsonRequest.h>
@@ -14,7 +15,10 @@ using JsonRpcMessage =
 
 class JsonRpcParser {
 public:
-  static JsonRpcMessage parse(const std::string &raw_json);
+  static std::vector<JsonRpcMessage> parse(const std::string &raw_json);
+
+private:
+  static JsonRpcMessage parseSingleObject(const nlohmann::json &json);
 };
 
 } // namespace jsonrpc
