@@ -18,6 +18,7 @@ FetchContent_MakeAvailable(json)
 add_library(mcp_server
     src/parser.cpp
     src/stdio_transport.cpp
+    src/router.cpp
     include/jsonrpc/jsonId.h
     include/jsonrpc/jsonRequest.h
     include/jsonrpc/jsonResponse.h
@@ -48,6 +49,8 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         tests/test_queue.cpp
         tests/test_transport.cpp
         tests/test_jsonrpc.cpp
+        tests/test_registry.cpp
+        tests/test_router.cpp
     )
 
     target_link_libraries(mcp_tests
