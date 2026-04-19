@@ -1,4 +1,4 @@
-#include "jsonrpc/parser.h"
+#include <jsonrpc/parser.h>
 
 #include <nlohmann/json.hpp>
 #include <stdexcept>

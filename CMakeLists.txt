@@ -18,17 +18,16 @@ FetchContent_MakeAvailable(json)
 add_library(mcp_server
     src/parser.cpp
     src/stdio_transport.cpp
-    src/jsonrpc/jsonRequest.h
-    src/jsonrpc/jsonResponse.h
-    src/jsonrpc/jsonNotification.h
-    src/jsonrpc/jsonError.h
+    include/jsonrpc/jsonRequest.h
+    include/jsonrpc/jsonResponse.h
+    include/jsonrpc/jsonNotification.h
+    include/jsonrpc/jsonError.h
+    include/jsonrpc/parser.h
 )
 
 target_include_directories(mcp_server 
     PUBLIC 
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
-    PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
 target_link_libraries(mcp_server PRIVATE nlohmann_json::nlohmann_json)
@@ -57,7 +56,6 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         nlohmann_json::nlohmann_json
     )
 
-    target_include_directories(mcp_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
     include(GoogleTest)
     gtest_discover_tests(mcp_tests)

@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 
-#include "jsonrpc/parser.h"
+#include <jsonrpc/parser.h>
+#include <nlohmann/json.hpp>
+
+using json = nlohmann::json;
 
 using namespace jsonrpc;
 
