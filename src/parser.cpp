@@ -9,9 +9,9 @@ JsonRpcMessage JsonRpcParser::parse(const std::string &raw_json) {
   nlohmann::json json;
   try {
     json = nlohmann::json::parse(raw_json);
-  } catch (...) {
+  } catch (const nlohmann::json::parse_error &e) {
     throw JsonRpcException(RpcErrorCode::ParseError,
-                           "Invalid JSON-RPC message");
+                           std::string("Parse error: ") + e.what());
   }
 
   // TODO: Batch requests

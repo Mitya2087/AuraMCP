@@ -2,10 +2,12 @@
 
 #include <cstdint>
 #include <jsonrpc/jsonException.h>
+#include <jsonrpc/jsonId.h>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
-#include <variant>
+
+namespace jsonrpc {
 
 struct ErrorInfo {
   int64_t code;
@@ -15,7 +17,7 @@ struct ErrorInfo {
 
 struct JsonResponse {
   std::string jsonrpc = "2.0";
-  std::variant<std::monostate, int64_t, std::string> id;
+  RpcId id;
   std::optional<nlohmann::json> result;
   std::optional<ErrorInfo> error;
 
@@ -51,19 +53,9 @@ inline void from_json(const nlohmann::json &json, ErrorInfo &obj) {
 
 inline void to_json(nlohmann::json &json, const JsonResponse &obj) {
   json = {{"jsonrpc", obj.jsonrpc}};
-
-  if (std::holds_alternative<int64_t>(obj.id)) {
-    json["id"] = std::get<int64_t>(obj.id);
-  } else if (std::holds_alternative<std::string>(obj.id)) {
-    json["id"] = std::get<std::string>(obj.id);
-  } else {
-    json["id"] = nullptr;
-  }
-
+  to_json(json["id"], obj.id);
   if (obj.error) {
-    nlohmann::json error_json;
-    to_json(error_json, *obj.error);
-    json["error"] = error_json;
+    to_json(json["error"], *obj.error);
   } else if (obj.result) {
     json["result"] = *obj.result;
   } else {
@@ -96,22 +88,13 @@ inline void from_json(const nlohmann::json &json, JsonResponse &obj) {
                            "Response must contain 'result' or 'error'");
   }
   if (has_result && has_error) {
-    throw JsonRpcException(RpcErrorCode::InvalidRequest,
-                           "Response MUST NOT contain both 'result' and 'error'");
+    throw JsonRpcException(
+        RpcErrorCode::InvalidRequest,
+        "Response MUST NOT contain both 'result' and 'error'");
   }
 
   obj.jsonrpc = json["jsonrpc"];
-
-  if (json["id"].is_null()) {
-    obj.id = std::monostate{};
-  } else if (json["id"].is_string()) {
-    obj.id = json["id"].get<std::string>();
-  } else if (json["id"].is_number_integer()) {
-    obj.id = json["id"].get<int64_t>();
-  } else {
-    throw JsonRpcException(RpcErrorCode::InvalidRequest,
-                           "id MUST be String, Number, or Null");
-  }
+  jsonrpc::from_json(json["id"], obj.id);
 
   if (has_result) {
     obj.result = json["result"];
@@ -120,3 +103,5 @@ inline void from_json(const nlohmann::json &json, JsonResponse &obj) {
     obj.error = json["error"].get<ErrorInfo>();
   }
 }
+
+} // namespace jsonrpc

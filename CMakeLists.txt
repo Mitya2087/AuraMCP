@@ -18,6 +18,7 @@ FetchContent_MakeAvailable(json)
 add_library(mcp_server
     src/parser.cpp
     src/stdio_transport.cpp
+    include/jsonrpc/jsonId.h
     include/jsonrpc/jsonRequest.h
     include/jsonrpc/jsonResponse.h
     include/jsonrpc/jsonNotification.h

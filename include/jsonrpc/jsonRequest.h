@@ -1,28 +1,23 @@
 #pragma once
 
-#include <cstdint>
 #include <jsonrpc/jsonException.h>
+#include <jsonrpc/jsonId.h>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
-#include <variant>
+
+namespace jsonrpc {
 
 struct JsonRequest {
   std::string jsonrpc = "2.0";
-  std::variant<std::monostate, int64_t, std::string> id;
+  jsonrpc::RpcId id;
   std::string method;
   std::optional<nlohmann::json> params;
 };
 
 inline void to_json(nlohmann::json &json, const JsonRequest &obj) {
   json = {{"jsonrpc", obj.jsonrpc}, {"method", obj.method}};
-  if (std::holds_alternative<int64_t>(obj.id)) {
-    json["id"] = std::get<int64_t>(obj.id);
-  } else if (std::holds_alternative<std::string>(obj.id)) {
-    json["id"] = std::get<std::string>(obj.id);
-  } else {
-    json["id"] = nullptr;
-  }
+  to_json(json["id"], obj.id);
   if (obj.params) {
     json["params"] = *obj.params;
   }
@@ -51,16 +46,7 @@ inline void from_json(const nlohmann::json &json, JsonRequest &obj) {
   }
 
   obj.jsonrpc = json["jsonrpc"];
-  if (json["id"].is_null()) {
-    obj.id = std::monostate{};
-  } else if (json["id"].is_string()) {
-    obj.id = json["id"].get<std::string>();
-  } else if (json["id"].is_number_integer()) {
-    obj.id = json["id"].get<int64_t>();
-  } else {
-    throw JsonRpcException(RpcErrorCode::InvalidRequest,
-                           "id MUST be String, Number, or Null");
-  }
+  jsonrpc::from_json(json["id"], obj.id);
   obj.method = json["method"];
   if (json.contains("params")) {
     if (!json["params"].is_array() && !json["params"].is_object()) {
@@ -70,3 +56,5 @@ inline void from_json(const nlohmann::json &json, JsonRequest &obj) {
     obj.params = json["params"];
   }
 }
+
+} // namespace jsonrpc

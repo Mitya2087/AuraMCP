@@ -5,6 +5,8 @@
 #include <optional>
 #include <string>
 
+namespace jsonrpc {
+
 struct JsonNotification {
   std::string jsonrpc = "2.0";
   std::string method;
@@ -45,3 +47,5 @@ inline void from_json(const nlohmann::json &json, JsonNotification &obj) {
     obj.params = json["params"];
   }
 }
+
+} // namespace jsonrpc

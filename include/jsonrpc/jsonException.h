@@ -4,6 +4,8 @@
 #include <optional>
 #include <stdexcept>
 
+namespace jsonrpc {
+
 enum class RpcErrorCode : int {
   ParseError = -32700,
   InvalidRequest = -32600,
@@ -11,8 +13,8 @@ enum class RpcErrorCode : int {
   InvalidParams = -32602,
   InternalError = -32603,
 
-  ServerErrorEnd = -32099,
-  ServerErrorStart = -32000
+  ServerErrorStart = -32000,
+  ServerErrorEnd = -32099
 };
 
 class JsonRpcException : public std::runtime_error {
@@ -29,3 +31,5 @@ public:
                    std::optional<nlohmann::json> error_data = std::nullopt)
       : std::runtime_error(message), code(code), data(std::move(error_data)) {}
 };
+
+} // namespace jsonrpc
