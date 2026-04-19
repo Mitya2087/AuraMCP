@@ -1,7 +1,7 @@
 #include <jsonrpc/parser.h>
 
+#include <jsonrpc/jsonException.h>
 #include <nlohmann/json.hpp>
-#include <stdexcept>
 
 namespace jsonrpc {
 
@@ -10,12 +10,22 @@ JsonRpcMessage JsonRpcParser::parse(const std::string &raw_json) {
   try {
     json = nlohmann::json::parse(raw_json);
   } catch (...) {
-    throw std::invalid_argument("Invalid JSON-RPC message");
+    throw JsonRpcException(RpcErrorCode::ParseError,
+                           "Invalid JSON-RPC message");
   }
 
-  if (json.contains("error")) {
-    return json.get<JsonError>();
-  } else if (json.contains("result")) {
+  // TODO: Batch requests
+  if (json.is_array()) {
+    throw JsonRpcException(RpcErrorCode::InvalidRequest,
+                           "Batch requests are not supported");
+  }
+
+  if (!json.is_object()) {
+    throw JsonRpcException(RpcErrorCode::InvalidRequest,
+                           "JSON-RPC message must be a JSON Object");
+  }
+
+  if (json.contains("result") || json.contains("error")) {
     return json.get<JsonResponse>();
   } else if (json.contains("method")) {
     if (json.contains("id")) {
@@ -25,7 +35,8 @@ JsonRpcMessage JsonRpcParser::parse(const std::string &raw_json) {
     }
   }
 
-  throw std::invalid_argument("Invalid JSON-RPC message");
+  throw JsonRpcException(RpcErrorCode::InvalidRequest,
+                         "Invalid JSON-RPC message structure");
 }
 
 } // namespace jsonrpc

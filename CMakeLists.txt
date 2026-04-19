@@ -21,7 +21,7 @@ add_library(mcp_server
     include/jsonrpc/jsonRequest.h
     include/jsonrpc/jsonResponse.h
     include/jsonrpc/jsonNotification.h
-    include/jsonrpc/jsonError.h
+    include/jsonrpc/jsonException.h
     include/jsonrpc/parser.h
 )
 

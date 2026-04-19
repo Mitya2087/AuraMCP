@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <jsonrpc/jsonException.h>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
@@ -13,7 +14,7 @@ struct JsonRequest {
   std::optional<nlohmann::json> params;
 };
 
-inline void to_json(nlohmann::json& json, const JsonRequest& obj) {
+inline void to_json(nlohmann::json &json, const JsonRequest &obj) {
   json = {{"jsonrpc", obj.jsonrpc}, {"method", obj.method}};
   if (std::holds_alternative<int64_t>(obj.id)) {
     json["id"] = std::get<int64_t>(obj.id);
@@ -27,17 +28,45 @@ inline void to_json(nlohmann::json& json, const JsonRequest& obj) {
   }
 }
 
-inline void from_json(const nlohmann::json& json, JsonRequest& obj) {
-  obj.jsonrpc = json.value("jsonrpc", "2.0");
-  if (json["id"].is_string()) {
+inline void from_json(const nlohmann::json &json, JsonRequest &obj) {
+  if (!json.contains("jsonrpc") || !json["jsonrpc"].is_string()) {
+    throw JsonRpcException(RpcErrorCode::InvalidRequest,
+                           "Missing or invalid 'jsonrpc' field",
+                           nlohmann::json{{"argument", "jsonrpc"}});
+  }
+  if (json["jsonrpc"].get<std::string>() != "2.0") {
+    throw JsonRpcException(RpcErrorCode::InvalidRequest,
+                           "Invalid jsonrpc version",
+                           nlohmann::json{{"argument", "jsonrpc"}});
+  }
+  if (!json.contains("id")) {
+    throw JsonRpcException(RpcErrorCode::InvalidRequest,
+                           "Missing required field 'id'",
+                           nlohmann::json{{"argument", "id"}});
+  }
+  if (!json.contains("method") || !json["method"].is_string()) {
+    throw JsonRpcException(RpcErrorCode::InvalidRequest,
+                           "Missing or invalid 'method' field",
+                           nlohmann::json{{"argument", "method"}});
+  }
+
+  obj.jsonrpc = json["jsonrpc"];
+  if (json["id"].is_null()) {
+    obj.id = std::monostate{};
+  } else if (json["id"].is_string()) {
     obj.id = json["id"].get<std::string>();
   } else if (json["id"].is_number_integer()) {
     obj.id = json["id"].get<int64_t>();
   } else {
-    obj.id = std::monostate{};
+    throw JsonRpcException(RpcErrorCode::InvalidRequest,
+                           "id MUST be String, Number, or Null");
   }
-  obj.method = json.value("method", "");
-  if (json.contains("params") && !json["params"].is_null()) {
+  obj.method = json["method"];
+  if (json.contains("params")) {
+    if (!json["params"].is_array() && !json["params"].is_object()) {
+      throw JsonRpcException(RpcErrorCode::InvalidRequest,
+                             "params MUST be Array or Object");
+    }
     obj.params = json["params"];
   }
 }
