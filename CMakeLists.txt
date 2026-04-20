@@ -19,6 +19,7 @@ add_library(mcp_server
     src/parser.cpp
     src/stdio_transport.cpp
     src/router.cpp
+    src/server.cpp
     include/jsonrpc/jsonId.h
     include/jsonrpc/jsonRequest.h
     include/jsonrpc/jsonResponse.h
@@ -33,6 +34,11 @@ target_include_directories(mcp_server
 )
 
 target_link_libraries(mcp_server PRIVATE nlohmann_json::nlohmann_json)
+
+add_executable(aura_mcp_server
+    src/main.cpp
+)
+target_link_libraries(aura_mcp_server PRIVATE mcp_server nlohmann_json::nlohmann_json)
 
 if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
     enable_testing()
@@ -51,6 +57,7 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         tests/test_jsonrpc.cpp
         tests/test_registry.cpp
         tests/test_router.cpp
+        tests/test_server.cpp
     )
 
     target_link_libraries(mcp_tests
