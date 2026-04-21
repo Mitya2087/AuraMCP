@@ -110,13 +110,13 @@ TEST_F(ServerIntegrationTest, AsyncToolCallAndGracefulExit) {
     EXPECT_TRUE(found);
 }
 
-TEST_F(ServerIntegrationTest, AsyncMultiplexing_FastOvertakesSlow) {
+TEST_F(ServerIntegrationTest, SequentialExecution_StrictOrder) {
     mcp::Server server("AuraTest", "1.0");
 
-    // Инструмент 1: Имитирует долгий запрос в БД (спит 200мс)
+    // Инструмент 1: Имитирует долгую задачу (спит 100мс)
     server.add_tool("slow_db_query", "Slow tool", json::object(), 
         [](const json&, mcp::ToolContext&) { 
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
             return mcp::ToolResult::make_text("slow_done"); 
         }
     );
@@ -131,15 +131,14 @@ TEST_F(ServerIntegrationTest, AsyncMultiplexing_FastOvertakesSlow) {
     mock_in << R"({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})" << "\n";
     mock_in << R"({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})" << "\n";
     
-    // Запускаем сначала медленный (id 100), затем три быстрых (id 101, 102, 103)
+    // Запускаем запросы
     mock_in << R"({"jsonrpc": "2.0", "id": 100, "method": "tools/call", "params": {"name": "slow_db_query"}})" << "\n";
     mock_in << R"({"jsonrpc": "2.0", "id": 101, "method": "tools/call", "params": {"name": "fast_calc"}})" << "\n";
     mock_in << R"({"jsonrpc": "2.0", "id": 102, "method": "tools/call", "params": {"name": "fast_calc"}})" << "\n";
-    mock_in << R"({"jsonrpc": "2.0", "id": 103, "method": "tools/call", "params": {"name": "fast_calc"}})" << "\n";
 
     std::thread server_thread([&server]() { server.run_stdio(); });
 
-    // Ждем 300мс, чтобы медленный точно успел завершиться
+    // Даем серверу время переварить очередь (100мс на первый + копейки на остальные)
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
     server.stop();
     if (server_thread.joinable()) server_thread.join();
@@ -155,10 +154,13 @@ TEST_F(ServerIntegrationTest, AsyncMultiplexing_FastOvertakesSlow) {
         }
     }
 
-    ASSERT_EQ(completed_ids.size(), 4);
-    // САМАЯ ГЛАВНАЯ ПРОВЕРКА: Быстрые запросы (101, 102, 103) должны вернуться РАНЬШЕ медленного (100)
-    // Порядок среди быстрых может немного меняться из-за шедулера ОС, но 100 обязан быть последним!
-    EXPECT_EQ(completed_ids.back(), 100); 
+    ASSERT_EQ(completed_ids.size(), 3);
+    
+    // ПРОВЕРКА СТРОГОГО ПОРЯДКА: Раз сервер однопоточный, 
+    // ответы ДОЛЖНЫ приходить ровно в том порядке, в котором мы их запросили.
+    EXPECT_EQ(completed_ids[0], 100); 
+    EXPECT_EQ(completed_ids[1], 101); 
+    EXPECT_EQ(completed_ids[2], 102); 
 }
 
 TEST_F(ServerIntegrationTest, StressTest_1000ConcurrentRequests) {

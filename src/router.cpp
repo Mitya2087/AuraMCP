@@ -1,6 +1,5 @@
 #include <mcp/router.hpp>
 #include <iostream>
-#include <thread>
 
 namespace mcp {
 
@@ -111,32 +110,31 @@ void Router::on_tools_call(const jsonrpc::JsonRequest& req) {
         return;
     }
 
-    std::string tool_name = req.params.value()["name"];
-    nlohmann::json tool_args = req.params.value().value("arguments", nlohmann::json::object());
+    const std::string& tool_name = req.params.value()["name"];
+    const nlohmann::json& tool_args = req.params.value().value("arguments", nlohmann::json::object());
     
     auto request_id = req.id;
 
-    std::thread([this, name = std::move(tool_name), args = std::move(tool_args), req_id = std::move(request_id)]() {
-        try {
-            ToolResult result = registry_.execute(name, args);
-            
-            nlohmann::json response = {
-                {"jsonrpc", "2.0"},
-                {"result", {
-                    {"content", result.content},
-                    {"isError", result.is_error}
-                }}
-            };
-            assign_id(response, req_id);
-            send_message_(response.dump());
-        } 
-        catch (const std::exception& e) {
-            send_error(req_id, jsonrpc::JsonRpcException{
-                jsonrpc::RpcErrorCode::InternalError,
-                std::string("Tool execution exception: ") + e.what()
-            });
-        }
-    }).detach();
+    try {
+        ToolResult result = registry_.execute(tool_name, tool_args);
+        
+        nlohmann::json response = {
+            {"jsonrpc", "2.0"},
+            {"result", {
+                {"content", std::move(result.content)},
+                {"isError", result.is_error}
+            }}
+        };
+        
+        assign_id(response, req.id);
+        send_message_(response.dump());
+    } 
+    catch (const std::exception& e) {
+        send_error(req.id, jsonrpc::JsonRpcException{
+            jsonrpc::RpcErrorCode::InternalError,
+            std::string("Tool execution exception: ") + e.what()
+        });
+    }
 }
 
 } // namespace mcp

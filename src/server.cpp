@@ -55,6 +55,8 @@ void Server::run_stdio() {
         this->handle_raw_message(msg);
     });
 
+    registry_.shrink_to_fit();
+
     running_ = true;
     transport_.start();
 
