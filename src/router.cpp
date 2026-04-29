@@ -1,140 +1,175 @@
-#include <mcp/router.hpp>
-#include <iostream>
+#include "mcp/router.hpp"
+#include "mcp/server.hpp"
+#include <jsonrpc/parser.h>
 
 namespace mcp {
 
-void assign_id(nlohmann::json& j, const jsonrpc::RpcId& id) {
-    std::visit([&j](auto&& arg) {
-        using T = std::decay_t<decltype(arg)>;
-        if constexpr (std::is_same_v<T, std::monostate>) {
-            j["id"] = nullptr;
-        } else {
-            j["id"] = arg;
+std::string Router::on_message(const std::string& message) {
+    try {
+        auto messages = jsonrpc::JsonRpcParser::parse(message);
+
+        if (messages.empty()) return "";
+
+        const auto& first_msg = messages[0];
+
+        return std::visit([this](auto&& arg) -> std::string {
+            using T = std::decay_t<decltype(arg)>;
+            
+            if constexpr (std::is_same_v<T, jsonrpc::JsonRequest>) {
+                nlohmann::json j_req = arg; 
+                const std::string& method = arg.method;
+
+                if (method == "initialize") return this->on_initialize(j_req);
+                if (method == "tools/list") return this->on_tools_list(j_req);
+                if (method == "tools/call") return this->on_tools_call(j_req);
+                if (method == "resources/list") return this->on_resources_list(j_req);
+                if (method == "resources/read") return this->on_resources_read(j_req);
+                if (method == "prompts/list") return this->on_prompts_list(j_req);
+                if (method == "prompts/get") return this->on_prompts_get(j_req);
+                
+                if (method == "ping") {
+                    nlohmann::json response = {
+                        {"jsonrpc", "2.0"},
+                        {"id", j_req["id"]},
+                        {"result", nlohmann::json::object()}
+                    };
+                    return response.dump();
+                }
+
+                nlohmann::json err_res = {
+                    {"jsonrpc", "2.0"},
+                    {"id", j_req["id"]},
+                    {"error", {
+                        {"code", static_cast<int>(jsonrpc::RpcErrorCode::MethodNotFound)}, 
+                        {"message", "Method not found"}
+                    }}
+                };
+                return err_res.dump();
+            }
+            else if constexpr (std::is_same_v<T, jsonrpc::JsonNotification>) {
+                return "";
+            }
+            
+            return "";
+
+        }, first_msg);
+
+    } catch (const jsonrpc::JsonRpcException& e) {
+        nlohmann::json err_res = {
+            {"jsonrpc", "2.0"},
+            {"id", nullptr},
+            {"error", {{"code", e.code}, {"message", e.what()}}}
+        };
+        if (e.data) {
+            err_res["error"]["data"] = *e.data;
         }
-    }, id);
+        return err_res.dump();
+    } catch (...) {
+        return "";
+    }
 }
 
-void Router::send_error(const jsonrpc::RpcId& id, const jsonrpc::JsonRpcException& error) {
-    nlohmann::json err_obj = {
-        {"code", error.code}, 
-        {"message", error.what()}
+std::string Router::on_initialize(const nlohmann::json& req) {
+    nlohmann::json response = {
+        {"jsonrpc", "2.0"},
+        {"id", req["id"]},
+        {"result", {
+            {"protocolVersion", "2024-11-05"},
+            {"capabilities", {
+                {"tools", {{"listChanged", false}}},
+                {"resources", {{"listChanged", false}}},
+                {"prompts", {{"listChanged", false}}}
+            }},
+            {"serverInfo", {
+                {"name", "AuraMCP_Core"},
+                {"version", "0.1.0"}
+            }}
+        }}
     };
+    return response.dump();
+}
 
-    if (error.data.has_value()) {
-        err_obj["data"] = error.data.value();
-    }
+std::string Router::on_tools_list(const nlohmann::json& req) {
+    nlohmann::json response = {
+        {"jsonrpc", "2.0"},
+        {"id", req["id"]},
+        {"result", {{"tools", server_.get_tools().get_all_metadata()}}}
+    };
+    return response.dump();
+}
+
+std::string Router::on_tools_call(const nlohmann::json& req) {
+    std::string tool_name = req["params"]["name"];
+    nlohmann::json tool_args = req["params"].value("arguments", nlohmann::json::object());
+
+    ToolResult result = server_.get_tools().execute(tool_name, tool_args);
 
     nlohmann::json response = {
         {"jsonrpc", "2.0"},
-        {"error", err_obj}
-    };
-
-    assign_id(response, id);
-    send_message_(response.dump());
-}
-
-void Router::handle_request(const jsonrpc::JsonRequest& request) {
-    auto curr_state = state_.load(std::memory_order_acquire);
-
-    if (curr_state == ServerState::PreInit && request.method != "initialize") {
-        send_error(request.id, jsonrpc::JsonRpcException{
-            jsonrpc::RpcErrorCode::InvalidRequest,
-            "Server not initialized"
-        });
-        return;
-    }
-
-    if (request.method == "initialize") {
-        on_initialize(request);
-    } 
-    else if (request.method == "ping") {
-        nlohmann::json response = { {"jsonrpc", "2.0"}, {"result", nlohmann::json::object()} };
-        assign_id(response, request.id);
-        send_message_(response.dump());
-    }
-    else if (request.method == "tools/list") {
-        on_tools_list(request);
-    }
-    else if (request.method == "tools/call") {
-        on_tools_call(request);
-    }
-    else {
-        send_error(request.id, jsonrpc::JsonRpcException{
-            jsonrpc::RpcErrorCode::MethodNotFound,
-            "Method not found: " + request.method
-        });
-    }
-}
-
-void Router::handle_notification(const std::string& method, const nlohmann::json& params) {
-    if (method == "notifications/initialized" && state_.load() == ServerState::AwaitingInitialized) {
-        state_.store(ServerState::Running, std::memory_order_release);
-    }
-}
-
-void Router::on_initialize(const jsonrpc::JsonRequest& req) {
-    nlohmann::json result = {
-        {"protocolVersion", "2024-11-05"},
-        {"capabilities", {
-            {"tools", { {"listChanged", false} }}
-        }},
-        {"serverInfo", {
-            {"name", "AuraMCP_Core"},
-            {"version", "0.1.0"}
+        {"id", req["id"]},
+        {"result", {
+            {"content", std::move(result.content)},
+            {"isError", result.is_error}
         }}
     };
-
-    nlohmann::json response = { {"jsonrpc", "2.0"}, {"result", result} };
-    assign_id(response, req.id);
-    send_message_(response.dump());
-    
-    state_.store(ServerState::AwaitingInitialized, std::memory_order_release);
+    return response.dump();
 }
 
-void Router::on_tools_list(const jsonrpc::JsonRequest& req) {
-    nlohmann::json result = {
-        {"tools", registry_.get_all_metadata()}
+std::string Router::on_resources_list(const nlohmann::json& req) {
+    nlohmann::json response = {
+        {"jsonrpc", "2.0"},
+        {"id", req["id"]},
+        {"result", server_.get_resources().list_resources()}
     };
-
-    nlohmann::json response = { {"jsonrpc", "2.0"}, {"result", result} };
-    assign_id(response, req.id);
-    send_message_(response.dump());
+    return response.dump();
 }
 
-void Router::on_tools_call(const jsonrpc::JsonRequest& req) {
-    if (!req.params.has_value() || !req.params.value().contains("name")) {
-        send_error(req.id, jsonrpc::JsonRpcException{
-            jsonrpc::RpcErrorCode::InvalidParams,
-            "Invalid params for tools/call"
-        });
-        return;
-    }
+std::string Router::on_resources_read(const nlohmann::json& req) {
+    std::string uri = req["params"]["uri"];
+    std::string content = server_.get_resources().read_resource(uri);
 
-    const std::string& tool_name = req.params.value()["name"];
-    const nlohmann::json& tool_args = req.params.value().value("arguments", nlohmann::json::object());
-    
-    auto request_id = req.id;
-
-    try {
-        ToolResult result = registry_.execute(tool_name, tool_args);
-        
-        nlohmann::json response = {
-            {"jsonrpc", "2.0"},
-            {"result", {
-                {"content", std::move(result.content)},
-                {"isError", result.is_error}
-            }}
-        };
-        
-        assign_id(response, req.id);
-        send_message_(response.dump());
-    } 
-    catch (const std::exception& e) {
-        send_error(req.id, jsonrpc::JsonRpcException{
-            jsonrpc::RpcErrorCode::InternalError,
-            std::string("Tool execution exception: ") + e.what()
-        });
-    }
+    nlohmann::json response = {
+        {"jsonrpc", "2.0"},
+        {"id", req["id"]},
+        {"result", {
+            {"contents", nlohmann::json::array({{
+                {"uri", uri},
+                {"mimeType", "text/plain"},
+                {"text", std::move(content)}
+            }})}
+        }}
+    };
+    return response.dump();
 }
 
-} // namespace mcp
+std::string Router::on_prompts_list(const nlohmann::json& req) {
+    nlohmann::json response = {
+        {"jsonrpc", "2.0"},
+        {"id", req["id"]},
+        {"result", server_.get_prompts().list_prompts()}
+    };
+    return response.dump();
+}
+
+std::string Router::on_prompts_get(const nlohmann::json& req) {
+    std::string name = req["params"]["name"];
+    std::string text = server_.get_prompts().get_prompt(name);
+
+    nlohmann::json response = {
+        {"jsonrpc", "2.0"},
+        {"id", req["id"]},
+        {"result", {
+            {"description", name},
+            {"messages", nlohmann::json::array({{
+                {"role", "user"},
+                {"content", nlohmann::json::array({{
+                    {"type", "text"},
+                    {"text", std::move(text)}
+                }})}
+            }})}
+        }}
+    };
+    return response.dump();
+}
+
+}

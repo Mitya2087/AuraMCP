@@ -1,81 +1,59 @@
-#include "jsonrpc/jsonRequest.h"
-#include "mcp/router.hpp"
-#include "mcp/stdio_transport.hpp"
-#include <exception>
-#include <mcp/server.hpp>
-#include <iostream>
-#include <csignal>
-#include <nlohmann/json_fwd.hpp>
-#include <string>
-#include <thread>
+#include "mcp/server.hpp"
+#include <utility>
 
 namespace mcp {
 
-Server* Server::instance_ = nullptr;
-
-Server::Server(const std::string& name, const std::string& version)
-    : transport_(std::cin, std::cout),
-    router_(registry_, [this](const std::string& msg){
-        transport_.send(msg);
-    }) {
-    instance_ = this;
-}
-
-Server::~Server() {
-    instance_ = nullptr;
-}
-
-void Server::add_tool(std::string name, std::string description, 
-                  nlohmann::json schema, ToolHandler handler) {
-    registry_.register_tool(std::move(name), std::move(description), std::move(schema), std::move(handler));
-}
-
-void Server::handle_raw_message(const std::string& raw_msg) {
-    try {
-        nlohmann::json j = nlohmann::json::parse(raw_msg);
-
-        if (j.contains("id")) {
-            jsonrpc::JsonRequest req = j.get<jsonrpc::JsonRequest>();
-            router_.handle_request(req);
-        } else {
-            std::string method = j.value("method", "");
-            nlohmann::json params = j.value("params", nlohmann::json::object());
-            router_.handle_notification(method, params);
+Server::Server(std::string name, std::string version, std::shared_ptr<ITransport> transport)
+    : name_(std::move(name)), 
+      version_(std::move(version)), 
+      transport_(std::move(transport)), 
+      router_(*this) {
+    
+    transport_->set_message_handler([this](const std::string& msg) {
+        std::string response = router_.on_message(msg);
+        if (!response.empty()) {
+            transport_->send(response);
         }
-    } catch (const std::exception& e) {
-        std::cerr << "Parse Error: " << e.what() << "\n";
-    }
+    });
 }
 
-void Server::run_stdio() {
-    std::signal(SIGINT, Server::signal_handler);
-    std::signal(SIGTERM, Server::signal_handler);
-
-    transport_.set_message_handler([this](const std::string& msg) {
-        this->handle_raw_message(msg);
-    });
-
-    registry_.shrink_to_fit();
-
+void Server::run() {
     running_ = true;
-    transport_.start();
-
-    while (running_) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-
-    transport_.stop();
+    optimize_memory();
+    transport_->start();
 }
 
 void Server::stop() {
     running_ = false;
+    transport_->stop();
 }
 
-void Server::signal_handler(int signum) {
-    if (instance_) {
-        std::cerr << "\n[AuraMCP] Received signal " << signum << ". Shutting down gracefully...\n";
-        instance_->stop();
-    }
+void Server::optimize_memory() {
+    tools_.shrink_to_fit();
+    resources_.shrink_to_fit();
+    prompts_.shrink_to_fit();
+}
+
+ToolRegistry& Server::get_tools() { 
+    return tools_; 
+}
+
+ResourceRegistry& Server::get_resources() { 
+    return resources_; 
+}
+
+PromptRegistry& Server::get_prompts() { 
+    return prompts_; 
+}
+
+void Server::register_tool(std::string name, std::string description, nlohmann::json schema, ToolHandler handler) {
+    tools_.register_tool(std::move(name), std::move(description), std::move(schema), std::move(handler));
+}
+void Server::register_resource(std::string uri, std::string name, std::string mimeType, std::string text) {
+    resources_.register_resource(std::move(uri), std::move(name), std::move(mimeType), std::move(text));
+}
+void Server::register_prompt(std::string name, std::string desc, std::string text) {
+    prompts_.register_prompt(move(name), std::move(desc), std::move(text));
 }
 
 }

@@ -33,10 +33,18 @@ TEST(ToolRegistryTest, RegisterAndExecuteTool) {
     EXPECT_EQ(result.content[0]["text"], "12");
 }
 
-TEST(ToolRegistryTest, ExecuteUnknownToolThrows) {
-    ToolRegistry registry;
+TEST(ToolRegistryTest, ExecuteUnknownToolReturnsError) {
+    mcp::ToolRegistry registry;
+    // Реестр пуст
     
-    EXPECT_THROW({
-        registry.execute("unknown_tool", json::object());
-    }, std::out_of_range);
+    nlohmann::json args = nlohmann::json::object();
+    mcp::ToolResult result = registry.execute("unknown_command", args);
+    
+    // Теперь мы проверяем флаг, а не ловим исключение
+    EXPECT_TRUE(result.is_error);
+    EXPECT_FALSE(result.content.empty());
+    
+    // Проверяем, что в тексте ошибки есть нужное сообщение
+    std::string error_text = result.content[0]["text"];
+    EXPECT_TRUE(error_text.find("Tool not found") != std::string::npos);
 }

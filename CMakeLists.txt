@@ -58,6 +58,8 @@ if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
         tests/test_registry.cpp
         tests/test_router.cpp
         tests/test_server.cpp
+        tests/test_core.cpp
+        tests/test_stress_scenarios.cpp
     )
 
     target_link_libraries(mcp_tests
