@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <utility>
+#include <optional>
 
 namespace mcp {
 
@@ -33,13 +34,13 @@ public:
         return list;
     }
 
-    std::string read_resource(const std::string& uri) const {
+    std::optional<std::string> read_resource(const std::string& uri) const {
         for (const auto& res : resources_) {
             if (res.uri == uri) {
                 return res.text;
             }
         }
-        return "";
+        return std::nullopt;
     }
 };
 

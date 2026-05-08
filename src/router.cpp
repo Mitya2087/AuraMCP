@@ -125,8 +125,20 @@ std::string Router::on_resources_list(const nlohmann::json& req) {
 }
 
 std::string Router::on_resources_read(const nlohmann::json& req) {
-    std::string uri = req["params"]["uri"];
-    std::string content = server_.get_resources().read_resource(uri);
+    const std::string uri = req["params"]["uri"];
+    auto content = server_.get_resources().read_resource(uri);
+
+    if (!content.has_value()) {
+        nlohmann::json err_res = {
+            {"jsonrpc", "2.0"},
+            {"id", req["id"]},
+            {"error", {
+                {"code", -32602},
+                {"message", "Resource not found: " + uri}
+            }}
+        };
+        return err_res.dump();
+    }
 
     nlohmann::json response = {
         {"jsonrpc", "2.0"},
@@ -135,7 +147,7 @@ std::string Router::on_resources_read(const nlohmann::json& req) {
             {"contents", nlohmann::json::array({{
                 {"uri", uri},
                 {"mimeType", "text/plain"},
-                {"text", std::move(content)}
+                {"text", std::move(*content)}
             }})}
         }}
     };
@@ -152,8 +164,20 @@ std::string Router::on_prompts_list(const nlohmann::json& req) {
 }
 
 std::string Router::on_prompts_get(const nlohmann::json& req) {
-    std::string name = req["params"]["name"];
-    std::string text = server_.get_prompts().get_prompt(name);
+    const std::string name = req["params"]["name"];
+    auto text = server_.get_prompts().get_prompt(name);
+
+    if (!text.has_value()) {
+        nlohmann::json err_res = {
+            {"jsonrpc", "2.0"},
+            {"id", req["id"]},
+            {"error", {
+                {"code", -32602},
+                {"message", "Prompt not found: " + name}
+            }}
+        };
+        return err_res.dump();
+    }
 
     nlohmann::json response = {
         {"jsonrpc", "2.0"},
@@ -164,7 +188,7 @@ std::string Router::on_prompts_get(const nlohmann::json& req) {
                 {"role", "user"},
                 {"content", nlohmann::json::array({{
                     {"type", "text"},
-                    {"text", std::move(text)}
+                    {"text", std::move(*text)}
                 }})}
             }})}
         }}

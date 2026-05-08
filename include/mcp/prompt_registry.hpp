@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <utility>
+#include <optional>
 
 namespace mcp {
 
@@ -32,13 +33,13 @@ public:
         return list;
     }
 
-    std::string get_prompt(const std::string& name) const {
+    std::optional<std::string> get_prompt(const std::string& name) const {
         for (const auto& p : prompts_) {
             if (p.name == name) {
                 return p.template_text;
             }
         }
-        return "";
+        return std::nullopt;
     }
 };
 
