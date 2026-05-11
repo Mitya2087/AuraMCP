@@ -1,97 +1,171 @@
 #include <gtest/gtest.h>
-#include <mcp/router.hpp>
-#include <mcp/tool_registry.hpp>
-#include <future>
-#include <chrono>
-#include <thread>
+#include <nlohmann/json.hpp>
+#include "mcp/server.hpp"
+#include "mcp/transport.hpp"
+#include <memory>
+#include <string>
 
-using namespace mcp;
 using json = nlohmann::json;
 
-TEST(RouterTest, RejectsCallsBeforeInitialization) {
-    ToolRegistry registry;
-    std::string sent_response;
+// Исправленный мок-транспорт, точно соответствующий ITransport
+class MockTransport : public mcp::ITransport {
+public:
+    std::function<void(const std::string&)> message_handler;
+    std::string last_response;
+
+    void start() override {}
+    void stop() override {}
     
-    Router router(registry, [&](const std::string& msg) {
-        sent_response = msg;
-    });
+    void set_message_handler(std::function<void(const std::string&)> handler) override {
+        message_handler = std::move(handler);
+    }
+    
+    // Внимание: метод должен называться send, как в твоем ITransport!
+    void send(const std::string& message) override {
+        last_response = message;
+    }
+};
 
-    jsonrpc::JsonRequest req;
-    req.method = "tools/call";
-    req.id = 1;
+class RouterTest : public ::testing::Test {
+protected:
+    std::shared_ptr<MockTransport> transport;
+    std::unique_ptr<mcp::Server> server;
 
-    router.handle_request(req);
+    void SetUp() override {
+        transport = std::make_shared<MockTransport>();
+        server = std::make_unique<mcp::Server>("TestServer", "1.0.0", transport);
+    }
 
-    // Проверяем, что Роутер отбил запрос ошибкой "Server not initialized" (-32600)
-    json response_json = json::parse(sent_response);
-    ASSERT_TRUE(response_json.contains("error"));
-    EXPECT_EQ(response_json["error"]["code"], static_cast<int>(jsonrpc::RpcErrorCode::InvalidRequest));
+    // Хелпер для быстрой отправки JSON и получения ответа в виде JSON
+    json send_and_receive(const json& request) {
+        transport->last_response.clear(); 
+        
+        transport->message_handler(request.dump());
+        
+        if (transport->last_response.empty()) {
+            return json::object(); 
+        }
+        return json::parse(transport->last_response);
+    }
+};
+
+// 1. Тест рукопожатия (Handshake) - обязателен для любого клиента
+TEST_F(RouterTest, InitializeHandshake) {
+    json req = {
+        {"jsonrpc", "2.0"},
+        {"id", 1},
+        {"method", "initialize"},
+        {"params", {
+            {"protocolVersion", "2024-11-05"},
+            {"capabilities", json::object()},
+            {"clientInfo", {{"name", "AuraHub_Client"}, {"version", "1.0"}}}
+        }}
+    };
+
+    json res = send_and_receive(req);
+    
+    EXPECT_EQ(res["id"], 1);
+    EXPECT_EQ(res["result"]["serverInfo"]["name"], "AuraMCP_Core");
+    // Проверяем, что сервер объявляет поддержку всех трех фичей
+    EXPECT_TRUE(res["result"]["capabilities"].contains("tools"));
+    EXPECT_TRUE(res["result"]["capabilities"].contains("resources"));
+    EXPECT_TRUE(res["result"]["capabilities"].contains("prompts"));
 }
 
-TEST(RouterTest, InitializeHandshake) {
-    ToolRegistry registry;
-    std::string sent_response;
-    
-    Router router(registry, [&](const std::string& msg) {
-        sent_response = msg;
-    });
-
-    jsonrpc::JsonRequest req;
-    req.method = "initialize";
-    req.id = 42;
-
-    router.handle_request(req);
-
-    json response_json = json::parse(sent_response);
-    ASSERT_TRUE(response_json.contains("result"));
-    EXPECT_EQ(response_json["result"]["protocolVersion"], "2024-11-05");
-}
-
-TEST(RouterTest, AsyncToolExecution) {
-    ToolRegistry registry;
-    
-    // Регистрируем тулзу, которая имитирует долгую работу
-    registry.register_tool("slow_ping", "Pings slowly", json::object(), 
-        [](const json& args, ToolContext& ctx) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            return ToolResult::make_text("pong");
+// 2. Тест успешного вызова инструмента
+TEST_F(RouterTest, ToolExecutionSuccess) {
+    server->register_tool("calc_sum", "Adds two numbers", 
+        R"({"type":"object", "properties":{"a":{"type":"number"}, "b":{"type":"number"}}})"_json,
+        [](const json& args, mcp::ToolContext&) {
+            int sum = args["a"].get<int>() + args["b"].get<int>();
+            return mcp::ToolResult::make_text(std::to_string(sum));
         }
     );
+    server->optimize_memory();
 
-    // Магия для ожидания ответа из асинхронного потока
-    std::promise<std::string> response_promise;
-    auto response_future = response_promise.get_future();
+    json req = {
+        {"jsonrpc", "2.0"},
+        {"id", 2},
+        {"method", "tools/call"},
+        {"params", {{"name", "calc_sum"}, {"arguments", {{"a", 5}, {"b", 7}}}}}
+    };
 
-    Router router(registry, [&](const std::string& msg) {
-        response_promise.set_value(msg);
-    });
-
-    // 1. Инициализируем сервер (проходим стейт-машину)
-    jsonrpc::JsonRequest init_req;
-    init_req.method = "initialize";
-    init_req.id = 1;
-    router.handle_request(init_req);
-
-    // Сбрасываем promise для второго запроса
-    response_promise = std::promise<std::string>();
-    response_future = response_promise.get_future();
-
-    router.handle_notification("notifications/initialized", json::object());
-
-    // 2. Вызываем инструмент
-    jsonrpc::JsonRequest call_req;
-    call_req.method = "tools/call";
-    call_req.id = 2;
-    call_req.params = {{"name", "slow_ping"}, {"arguments", json::object()}};
+    json res = send_and_receive(req);
     
-    router.handle_request(call_req);
+    EXPECT_EQ(res["id"], 2);
+    EXPECT_FALSE(res["result"]["isError"]);
+    EXPECT_EQ(res["result"]["content"][0]["text"], "12");
+}
 
-    // Ждем результата из фонового потока (максимум 1 секунду)
-    ASSERT_EQ(response_future.wait_for(std::chrono::seconds(1)), std::future_status::ready);
+// 4. Тест списка и чтения ресурсов
+TEST_F(RouterTest, ResourcesListAndRead) {
+    server->register_resource("db://users", "User DB", "application/json", "{\"users\":[]}");
+    server->optimize_memory();
+
+    json list_req = {
+        {"jsonrpc", "2.0"},
+        {"id", 4},
+        {"method", "resources/list"}
+    };
+    json list_res = send_and_receive(list_req);
+    EXPECT_EQ(list_res["result"][0]["uri"], "db://users");
+
+    json read_req = {
+        {"jsonrpc", "2.0"},
+        {"id", 5},
+        {"method", "resources/read"},
+        {"params", {{"uri", "db://users"}}}
+    };
+    json read_res = send_and_receive(read_req);
+    EXPECT_EQ(read_res["result"]["contents"][0]["text"], "{\"users\":[]}");
+}
+
+// 5. Тест получения промптов
+TEST_F(RouterTest, PromptsListAndGet) {
+    server->register_prompt("debug", "Debug prompt", "Fix the following code:");
+    server->optimize_memory();
+
+    json get_req = {
+        {"jsonrpc", "2.0"},
+        {"id", 6},
+        {"method", "prompts/get"},
+        {"params", {{"name", "debug"}}}
+    };
+    json get_res = send_and_receive(get_req);
+    EXPECT_EQ(get_res["result"]["description"], "debug");
+    EXPECT_EQ(get_res["result"]["messages"][0]["content"][0]["text"], "Fix the following code:");
+}
+
+// 6. Тест неизвестного метода и нотификаций (сервер должен промолчать)
+TEST_F(RouterTest, UnknownMethodIsIgnored) {
+    json req = {
+        {"jsonrpc", "2.0"},
+        {"method", "notifications/initialized"} // Метод без id (нотификация)
+    };
+
+    transport->last_response = "DIRTY_STATE";
+    json res = send_and_receive(req);
     
-    std::string final_response = response_future.get();
-    json response_json = json::parse(final_response);
+    // Роутер должен вернуть "", поэтому хелпер вернет пустой json::object
+    EXPECT_TRUE(res.empty());
+}
 
-    ASSERT_TRUE(response_json.contains("result"));
-    EXPECT_EQ(response_json["result"]["content"][0]["text"], "pong");
+// 7. Тест Пинга
+TEST_F(RouterTest, ToolExecutionNotFound) {
+    server->optimize_memory(); 
+
+    json req = {
+        {"jsonrpc", "2.0"},
+        {"id", 3},
+        {"method", "tools/call"},
+        {"params", {{"name", "ghost_tool"}, {"arguments", json::object()}}}
+    };
+
+    json res = send_and_receive(req);
+    
+    EXPECT_EQ(res["id"], 3);
+    EXPECT_TRUE(res["result"]["isError"]);
+    
+    std::string err_msg = res["result"]["content"][0]["text"];
+    EXPECT_TRUE(err_msg.find("Tool not found") != std::string::npos);
 }

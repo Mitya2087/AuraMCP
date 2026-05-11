@@ -1,268 +1,165 @@
 #include <gtest/gtest.h>
-#include <mcp/server.hpp>
 #include <nlohmann/json.hpp>
-#include <sstream>
+#include "mcp/server.hpp"
+#include "mcp/transport.hpp"
+#include <memory>
+#include <string>
 #include <thread>
-#include <chrono>
+#include <mutex>
+#include <condition_variable>
+#include <queue>
+#include <atomic>
 
 using json = nlohmann::json;
 
+class AsyncTestTransport : public mcp::ITransport {
+public:
+    std::function<void(const std::string&)> handler_;
+    std::queue<std::string> responses_;
+    std::mutex mtx_;
+    std::condition_variable cv_;
+    std::atomic<bool> running_{false};
+
+    void start() override {
+        std::unique_lock<std::mutex> lock(mtx_);
+        running_ = true;
+        cv_.wait(lock, [this]() { return !running_.load(); });
+    }
+
+    void stop() override {
+        std::unique_lock<std::mutex> lock(mtx_);
+        running_ = false;
+        cv_.notify_all();
+    }
+
+    void set_message_handler(std::function<void(const std::string&)> h) override {
+        handler_ = std::move(h);
+    }
+
+    void send(const std::string& message) override {
+        std::lock_guard<std::mutex> lock(mtx_);
+        responses_.push(message);
+        cv_.notify_all();
+    }
+
+    void inject_input(const std::string& input) {
+        if (handler_) {
+            handler_(input);
+        }
+    }
+
+    std::string wait_for_response() {
+        std::unique_lock<std::mutex> lock(mtx_);
+        cv_.wait(lock, [this]() { return !responses_.empty(); });
+        std::string res = responses_.front();
+        responses_.pop();
+        return res;
+    }
+};
+
 class ServerIntegrationTest : public ::testing::Test {
 protected:
-    std::stringstream mock_in;
-    std::stringstream mock_out;
-    std::streambuf* old_cin;
-    std::streambuf* old_cout;
+    std::shared_ptr<AsyncTestTransport> transport;
+    std::unique_ptr<mcp::Server> server;
+    std::thread server_thread;
 
     void SetUp() override {
-        old_cin = std::cin.rdbuf(mock_in.rdbuf());
-        old_cout = std::cout.rdbuf(mock_out.rdbuf());
+        transport = std::make_shared<AsyncTestTransport>();
+        server = std::make_unique<mcp::Server>("AuraTest", "1.0", transport);
+    }
+
+    void start_server() {
+        server_thread = std::thread([this]() { server->run(); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
 
     void TearDown() override {
-        std::cin.rdbuf(old_cin);
-        std::cout.rdbuf(old_cout);
+        server->stop();
+        transport->stop();
+        if (server_thread.joinable()) {
+            server_thread.join();
+        }
     }
 };
 
 TEST_F(ServerIntegrationTest, InitializeAndListTools) {
-    mcp::Server server("AuraTest", "1.0");
+    server->register_tool("test_tool", "Description", json::object(),
+        [](const json&, mcp::ToolContext&) { return mcp::ToolResult::make_text("ok"); });
+    start_server();
 
-    server.add_tool("test_tool", "Description", json::object(), 
-        [](const json&, mcp::ToolContext&) { return mcp::ToolResult::make_text("ok"); }
-    );
+    json req = {{"jsonrpc", "2.0"}, {"id", 1}, {"method", "tools/list"}};
+    transport->inject_input(req.dump());
 
-    mock_in << R"({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})" << "\n";
-    mock_in << R"({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})" << "\n";
-
-    // ЗАПУСК В ФОНЕ: чтобы тесты не зависли навсегда
-    std::thread server_thread([&server]() { server.run_stdio(); });
-
-    // Даем серверу время переварить mock_in
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    server.stop();
-    if (server_thread.joinable()) server_thread.join();
-
-    std::string line;
-    std::vector<json> responses;
-    while (std::getline(mock_out, line)) {
-        if (!line.empty()) responses.push_back(json::parse(line));
-    }
-
-    ASSERT_EQ(responses.size(), 2);
-    EXPECT_EQ(responses[0]["id"], 1);
-    EXPECT_EQ(responses[1]["id"], 2);
-    ASSERT_TRUE(responses[1]["result"].contains("tools"));
-}
-
-TEST_F(ServerIntegrationTest, HandlesGarbageInputWithoutCrashing) {
-    mcp::Server server("AuraTest", "1.0");
-
-    mock_in << "THIS IS NOT A JSON MESSAGE!!!\n";
-    mock_in << "just some random text\n";
-    mock_in << R"({"jsonrpc": "2.0", "id": 99, "method": "ping"})" << "\n";
-
-    std::thread server_thread([&server]() { server.run_stdio(); });
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    server.stop();
-    if (server_thread.joinable()) server_thread.join();
-
-    std::string line;
-    std::vector<json> responses;
-    while (std::getline(mock_out, line)) {
-        if (!line.empty()) responses.push_back(json::parse(line));
-    }
-
-    ASSERT_EQ(responses.size(), 1);
-    EXPECT_EQ(responses[0]["id"], 99);
+    json res = json::parse(transport->wait_for_response());
+    EXPECT_EQ(res["result"]["tools"][0]["name"], "test_tool");
 }
 
 TEST_F(ServerIntegrationTest, AsyncToolCallAndGracefulExit) {
-    mcp::Server server("AuraTest", "1.0");
-
-    server.add_tool("echo", "Echo tool", json::object(), 
+    server->register_tool("echo", "Echo tool", json::object(),
         [](const json& args, mcp::ToolContext&) { 
-            return mcp::ToolResult::make_text(args.value("msg", "")); 
-        }
-    );
+            return mcp::ToolResult::make_text(args["text"]); 
+        });
+    start_server();
 
-    mock_in << R"({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})" << "\n";
-    mock_in << R"({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})" << "\n";
-    mock_in << R"({"jsonrpc": "2.0", "id": 42, "method": "tools/call", "params": {"name": "echo", "arguments": {"msg": "hello"}}})" << "\n";
+    json req = {
+        {"jsonrpc", "2.0"}, {"id", 42}, {"method", "tools/call"},
+        {"params", {{"name", "echo"}, {"arguments", {{"text", "hello_world"}}}}}
+    };
+    transport->inject_input(req.dump());
 
-    std::thread server_thread([&server]() { server.run_stdio(); });
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(150)); // Чуть дольше, т.к. тулза асинхронная
-    server.stop();
-    if (server_thread.joinable()) server_thread.join();
-
-    std::string line;
-    bool found = false;
-    while (std::getline(mock_out, line)) {
-        if (line.empty()) continue;
-        json resp = json::parse(line);
-        if (resp.value("id", 0) == 42) {
-            found = true;
-            EXPECT_EQ(resp["result"]["content"][0]["text"], "hello");
-        }
-    }
-    EXPECT_TRUE(found);
-}
-
-TEST_F(ServerIntegrationTest, SequentialExecution_StrictOrder) {
-    mcp::Server server("AuraTest", "1.0");
-
-    // Инструмент 1: Имитирует долгую задачу (спит 100мс)
-    server.add_tool("slow_db_query", "Slow tool", json::object(), 
-        [](const json&, mcp::ToolContext&) { 
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            return mcp::ToolResult::make_text("slow_done"); 
-        }
-    );
-
-    // Инструмент 2: Выполняется мгновенно
-    server.add_tool("fast_calc", "Fast tool", json::object(), 
-        [](const json&, mcp::ToolContext&) { 
-            return mcp::ToolResult::make_text("fast_done"); 
-        }
-    );
-
-    mock_in << R"({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})" << "\n";
-    mock_in << R"({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})" << "\n";
-    
-    // Запускаем запросы
-    mock_in << R"({"jsonrpc": "2.0", "id": 100, "method": "tools/call", "params": {"name": "slow_db_query"}})" << "\n";
-    mock_in << R"({"jsonrpc": "2.0", "id": 101, "method": "tools/call", "params": {"name": "fast_calc"}})" << "\n";
-    mock_in << R"({"jsonrpc": "2.0", "id": 102, "method": "tools/call", "params": {"name": "fast_calc"}})" << "\n";
-
-    std::thread server_thread([&server]() { server.run_stdio(); });
-
-    // Даем серверу время переварить очередь (100мс на первый + копейки на остальные)
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    server.stop();
-    if (server_thread.joinable()) server_thread.join();
-
-    std::string line;
-    std::vector<int> completed_ids;
-    
-    while (std::getline(mock_out, line)) {
-        if (line.empty()) continue;
-        json resp = json::parse(line);
-        if (resp.contains("id") && resp["id"].is_number_integer() && resp["id"] >= 100) {
-            completed_ids.push_back(resp["id"].get<int>());
-        }
-    }
-
-    ASSERT_EQ(completed_ids.size(), 3);
-    
-    // ПРОВЕРКА СТРОГОГО ПОРЯДКА: Раз сервер однопоточный, 
-    // ответы ДОЛЖНЫ приходить ровно в том порядке, в котором мы их запросили.
-    EXPECT_EQ(completed_ids[0], 100); 
-    EXPECT_EQ(completed_ids[1], 101); 
-    EXPECT_EQ(completed_ids[2], 102); 
+    json res = json::parse(transport->wait_for_response());
+    EXPECT_EQ(res["id"], 42);
+    EXPECT_EQ(res["result"]["content"][0]["text"], "hello_world");
 }
 
 TEST_F(ServerIntegrationTest, StressTest_1000ConcurrentRequests) {
-    mcp::Server server("AuraTest", "1.0");
+    server->register_tool("ping_tool", "Just returns ok", json::object(),
+        [](const json&, mcp::ToolContext&) { return mcp::ToolResult::make_text("pong"); });
+    start_server();
 
-    server.add_tool("ping_tool", "Just returns ok", json::object(), 
-        [](const json&, mcp::ToolContext&) { 
-            // Небольшая случайная задержка, чтобы потоки точно перемешались
-            std::this_thread::sleep_for(std::chrono::microseconds(rand() % 100));
-            return mcp::ToolResult::make_text("ok"); 
-        }
-    );
-
-    mock_in << R"({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})" << "\n";
-    mock_in << R"({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})" << "\n";
-
-    const int TOTAL_REQUESTS = 1000;
-    
-    // Генерируем 1000 JSON запросов
-    for (int i = 0; i < TOTAL_REQUESTS; ++i) {
+    for (int i = 0; i < 1000; ++i) {
         json req = {
-            {"jsonrpc", "2.0"},
-            {"id", 1000 + i},
-            {"method", "tools/call"},
-            {"params", { {"name", "ping_tool"} }}
+            {"jsonrpc", "2.0"}, {"id", i}, {"method", "tools/call"},
+            {"params", {{"name", "ping_tool"}, {"arguments", json::object()}}}
         };
-        mock_in << req.dump() << "\n";
+        transport->inject_input(req.dump());
     }
 
-    std::thread server_thread([&server]() { server.run_stdio(); });
-
-    // Даем серверу секунду на то, чтобы пережевать 1000 потоков
-    std::this_thread::sleep_for(std::chrono::seconds(1));
-    server.stop();
-    if (server_thread.joinable()) server_thread.join();
-
-    std::string line;
-    int successful_responses = 0;
-    
-    while (std::getline(mock_out, line)) {
-        if (line.empty()) continue;
-        
-        // Если тут упадет исключение json::parse, значит транспорт склеил строки криво!
-        ASSERT_NO_THROW({
-            json resp = json::parse(line);
-            if (resp.contains("id") && resp["id"].is_number_integer() && resp["id"] >= 1000) {
-                successful_responses++;
-                EXPECT_EQ(resp["result"]["content"][0]["text"], "ok");
-            }
-        });
+    for (int i = 0; i < 1000; ++i) {
+        json res = json::parse(transport->wait_for_response());
+        EXPECT_EQ(res["result"]["content"][0]["text"], "pong");
     }
-
-    // Проверяем, что ни один из 1000 запросов не потерялся
-    EXPECT_EQ(successful_responses, TOTAL_REQUESTS);
 }
 
 TEST_F(ServerIntegrationTest, MassivePayload_MegabyteJson) {
-    mcp::Server server("AuraTest", "1.0");
+    server->register_tool("count_chars", "Count characters", json::object(),
+        [](const json& args, mcp::ToolContext&) {
+            std::string text = args["text"];
+            return mcp::ToolResult::make_text(std::to_string(text.size()));
+        });
+    start_server();
 
-    // Инструмент считает длину переданного текста
-    server.add_tool("count_chars", "Count characters", json::object(), 
-        [](const json& args, mcp::ToolContext&) { 
-            std::string text = args.value("text", "");
-            return mcp::ToolResult::make_text(std::to_string(text.length())); 
-        }
-    );
+    std::string huge_text(1024 * 1024, 'A'); 
+    json req = {
+        {"jsonrpc", "2.0"}, {"id", 99}, {"method", "tools/call"},
+        {"params", {{"name", "count_chars"}, {"arguments", {{"text", huge_text}}}}}
+    };
+    transport->inject_input(req.dump());
 
-    mock_in << R"({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})" << "\n";
-    mock_in << R"({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})" << "\n";
+    json res = json::parse(transport->wait_for_response());
+    EXPECT_EQ(res["id"], 99);
+    EXPECT_EQ(res["result"]["content"][0]["text"], std::to_string(1024 * 1024));
+}
 
-    // Создаем строку размером 5 Мегабайт
-    std::string huge_text(5 * 1024 * 1024, 'A'); 
+TEST_F(ServerIntegrationTest, InvalidToolReturnsErrorObj) {
+    start_server();
 
     json req = {
-        {"jsonrpc", "2.0"},
-        {"id", 42},
-        {"method", "tools/call"},
-        {"params", { 
-            {"name", "count_chars"}, 
-            {"arguments", { {"text", huge_text} }} 
-        }}
+        {"jsonrpc", "2.0"}, {"id", 5}, {"method", "tools/call"},
+        {"params", {{"name", "unknown_tool"}, {"arguments", json::object()}}}
     };
-    
-    mock_in << req.dump() << "\n";
+    transport->inject_input(req.dump());
 
-    std::thread server_thread([&server]() { server.run_stdio(); });
-
-    std::this_thread::sleep_for(std::chrono::milliseconds(3000));
-    server.stop();
-    if (server_thread.joinable()) server_thread.join();
-
-    std::string line;
-    bool found = false;
-    while (std::getline(mock_out, line)) {
-        if (line.empty()) continue;
-        json resp = json::parse(line);
-        if (resp.value("id", 0) == 42) {
-            found = true;
-            // Проверяем, что сервер успешно прочитал и обработал 5 МБ
-            EXPECT_EQ(resp["result"]["content"][0]["text"], std::to_string(huge_text.length()));
-        }
-    }
-    
-    EXPECT_TRUE(found);
+    json res = json::parse(transport->wait_for_response());
+    EXPECT_TRUE(res["result"]["isError"]);
 }

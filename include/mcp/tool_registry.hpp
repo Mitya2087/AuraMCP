@@ -1,10 +1,8 @@
 #pragma once
 
 #include "types.hpp"
-#include <mutex>
 #include <stdexcept>
 #include <string>
-#include <shared_mutex>
 #include <utility>
 #include <vector>
 
@@ -13,13 +11,10 @@ namespace mcp {
 
 class ToolRegistry {
     private:
-    mutable std::shared_mutex rw_mutex_;
     std::vector<ToolDefinition> tools_;
 
     public:
     void register_tool(std::string name, std::string description, nlohmann::json schema, ToolHandler handler) {
-        std::unique_lock write_lock(rw_mutex_);
-        
         for (auto& tool : tools_) {
             if (tool.name == name) {
                 tool.description = std::move(description);
@@ -38,8 +33,6 @@ class ToolRegistry {
     }
 
     std::vector<nlohmann::json> get_all_metadata() const {
-        std::shared_lock read_lock(rw_mutex_);
-
         std::vector<nlohmann::json> metadata;
         metadata.reserve(tools_.size());
 
@@ -55,8 +48,6 @@ class ToolRegistry {
     }
 
     ToolResult execute(const std::string& name, const nlohmann::json& args) const {
-        std::shared_lock read_lock(rw_mutex_);
-
         for (const auto& tool : tools_) {
             if (tool.name == name) {
                 ToolContext ctx;
@@ -64,11 +55,12 @@ class ToolRegistry {
             }
         }
 
-        throw std::out_of_range("Tool not found: " + name);
+        ToolResult error_result = ToolResult::make_text("Error: Tool not found: " + name);
+        error_result.is_error = true;
+        return error_result;
     }
 
     void shrink_to_fit() {
-        std::unique_lock write_lock(rw_mutex_);
         tools_.shrink_to_fit();
     }
 };
